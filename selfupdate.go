@@ -2,7 +2,8 @@
 // applications that publish platform-specific binaries as GitHub releases.
 //
 // The package downloads a release asset into the directory of the running
-// executable and replaces the executable only after the download completes.
+// executable and replaces the executable only after the download and optional
+// validation complete.
 // Applications should publish one executable asset containing the platform and
 // architecture in its name, for example app_v1.2.3_linux_amd64.
 package selfupdate
@@ -34,6 +35,7 @@ type Config struct {
 	Executable string
 	GOOS       string
 	GOARCH     string
+	Validator  Validator
 }
 
 // Updater checks GitHub releases and replaces an executable when a newer
@@ -93,7 +95,7 @@ func (u *Updater) Update(ctx context.Context, currentVersion string) (Result, er
 			return result, fmt.Errorf("selfupdate: locate running executable: %w", err)
 		}
 	}
-	if err := u.replaceExecutable(ctx, executable, asset.URL); err != nil {
+	if err := u.replaceExecutable(ctx, executable, asset, release.Assets); err != nil {
 		return result, fmt.Errorf("selfupdate: update failed: %w", err)
 	}
 	result.Updated = true
@@ -101,11 +103,12 @@ func (u *Updater) Update(ctx context.Context, currentVersion string) (Result, er
 }
 
 type release struct {
-	TagName string  `json:"tag_name"`
-	Assets  []asset `json:"assets"`
+	TagName string         `json:"tag_name"`
+	Assets  []ReleaseAsset `json:"assets"`
 }
 
-type asset struct {
+// ReleaseAsset identifies a file attached to a GitHub release.
+type ReleaseAsset struct {
 	Name string `json:"name"`
 	URL  string `json:"browser_download_url"`
 }
@@ -133,18 +136,18 @@ func (u *Updater) latestRelease(ctx context.Context) (release, error) {
 	return result, nil
 }
 
-func (r release) asset(goos, goarch string) (asset, error) {
+func (r release) asset(goos, goarch string) (ReleaseAsset, error) {
 	platform := "_" + goos + "_" + goarch
 	for _, candidate := range r.Assets {
 		if strings.Contains(candidate.Name, platform) && candidate.URL != "" {
 			return candidate, nil
 		}
 	}
-	return asset{}, fmt.Errorf("selfupdate: no release asset for %s/%s", goos, goarch)
+	return ReleaseAsset{}, fmt.Errorf("selfupdate: no release asset for %s/%s", goos, goarch)
 }
 
-func (u *Updater) replaceExecutable(ctx context.Context, executable, assetURL string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+func (u *Updater) replaceExecutable(ctx context.Context, executable string, asset ReleaseAsset, assets []ReleaseAsset) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
 	if err != nil {
 		return err
 	}
@@ -163,11 +166,21 @@ func (u *Updater) replaceExecutable(ctx context.Context, executable, assetURL st
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if u.config.Validator != nil {
+		if err := u.config.Validator.Validate(ctx, u.config.HTTPClient, asset, tmp, assets); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
 	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
