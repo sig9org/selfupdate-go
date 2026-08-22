@@ -86,7 +86,7 @@ func TestSHA256ValidatorAcceptsMatchingChecksum(t *testing.T) {
 	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/releases/latest"):
-			return response(`{"tag_name":"v1.2.0","assets":[{"name":"tool_linux_amd64","browser_download_url":"https://example.test/tool"},{"name":"tool_linux_amd64.sha256","browser_download_url":"https://example.test/checksum"}]}`), nil
+			return response(`{"tag_name":"v1.2.0","assets":[{"name":"tool_linux_amd64","browser_download_url":"https://example.test/tool"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksum"}]}`), nil
 		case r.URL.Path == "/tool":
 			return response(string(binary)), nil
 		case r.URL.Path == "/checksum":
@@ -119,7 +119,7 @@ func TestSHA256ValidatorAcceptsMatchingChecksum(t *testing.T) {
 func TestSHA256ValidatorRejectsMismatchWithoutReplacing(t *testing.T) {
 	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/releases/latest") {
-			return response(`{"tag_name":"v1.2.0","assets":[{"name":"tool_linux_amd64","browser_download_url":"https://example.test/tool"},{"name":"tool_linux_amd64.sha256","browser_download_url":"https://example.test/checksum"}]}`), nil
+			return response(`{"tag_name":"v1.2.0","assets":[{"name":"tool_linux_amd64","browser_download_url":"https://example.test/tool"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksum"}]}`), nil
 		}
 		if r.URL.Path == "/checksum" {
 			return response(strings.Repeat("0", 64) + "  tool_linux_amd64\n"), nil
@@ -143,6 +143,26 @@ func TestSHA256ValidatorRejectsMismatchWithoutReplacing(t *testing.T) {
 	}
 	if string(got) != "old binary" {
 		t.Fatalf("existing binary was replaced: %q", got)
+	}
+}
+
+func TestSHA256ValidatorUsesCustomAggregateAssetName(t *testing.T) {
+	binary := []byte("custom checksum target")
+	digest := sha256.Sum256(binary)
+	file, err := os.CreateTemp(t.TempDir(), "binary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.Write(binary); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return response("unused\n" + hex.EncodeToString(digest[:]) + "  tool_linux_amd64\n"), nil
+	})}
+	err = (SHA256Validator{AssetName: "SHA256SUMS"}).Validate(context.Background(), client, ReleaseAsset{Name: "tool_linux_amd64", URL: "https://example.test/tool"}, file, []ReleaseAsset{{Name: "SHA256SUMS", URL: "https://example.test/checksums"}})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

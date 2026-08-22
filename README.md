@@ -45,13 +45,13 @@ matching release asset:
 updater, err := selfupdate.New(selfupdate.Config{
 	Repository: "acme/my-tool",
 	Validator: selfupdate.SHA256Validator{
-		AssetSuffix: ".sha256", // defaults to .sha256
+		AssetName: "checksums.txt", // this is the default
 	},
 })
 ```
 
-For `my-tool_v1.2.3_linux_amd64`, the release must contain
-`my-tool_v1.2.3_linux_amd64.sha256` with a line such as:
+The default `checksums.txt` may contain entries for every platform binary. For
+`my-tool_v1.2.3_linux_amd64`, it must contain a line such as:
 
 ```text
 <64 hexadecimal SHA-256 characters>  my-tool_v1.2.3_linux_amd64
@@ -84,15 +84,21 @@ for Ed25519 verification.
 Create the verification files from the exact binaries that will be uploaded.
 Do not rebuild or modify the binaries after creating these files.
 
-For each binary, create a SHA-256 file whose filename is the binary filename
-plus `.sha256`:
+By default, create one aggregate `checksums.txt` file. Append one line for
+each binary using the same command on GNU/Linux and macOS:
 
 ```bash
-# GNU/Linux
-sha256sum my-tool_v1.2.3_linux_amd64 > my-tool_v1.2.3_linux_amd64.sha256
+: > checksums.txt
+for binary in my-tool_v1.2.3_linux_amd64 my-tool_v1.2.3_darwin_arm64; do
+  openssl dgst -sha256 -r "$binary" |
+    awk '{sub(/^\*/, "", $2); print $1 "  " $2}' >> checksums.txt
+done
+```
 
-# macOS (the output format is also accepted)
-shasum -a 256 my-tool_v1.2.3_darwin_arm64 > my-tool_v1.2.3_darwin_arm64.sha256
+The resulting file is uploaded as:
+
+```text
+checksums.txt
 ```
 
 The file must contain the digest and the exact binary filename, separated by
@@ -101,6 +107,19 @@ whitespace:
 ```text
 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  my-tool_v1.2.3_linux_amd64
 ```
+
+Set `AssetName` when the release uses another aggregate checksum filename:
+
+```go
+selfupdate.SHA256Validator{AssetName: "SHA256SUMS"}
+// or
+selfupdate.SHA256Validator{AssetName: "my-tool_v1.2.3_checksums.txt"}
+```
+
+For compatibility with older releases, `AssetSuffix` can be used instead.
+For example, `AssetSuffix: ".sha256"` looks for a separate
+`<binary>.sha256` asset. `AssetName` takes precedence when both fields are
+set.
 
 To create an Ed25519 signature, use a trusted signing environment and keep the
 private key offline. Generate the key pair once with
@@ -145,7 +164,7 @@ the signature file exactly `<binary>.sig`, for example:
 
 ```text
 my-tool_v1.2.3_linux_amd64
-my-tool_v1.2.3_linux_amd64.sha256
+checksums.txt
 my-tool_v1.2.3_linux_amd64.sig
 ```
 
@@ -155,7 +174,7 @@ Release. With the GitHub CLI, an example upload is:
 ```bash
 gh release upload v1.2.3 \
   my-tool_v1.2.3_linux_amd64 \
-  my-tool_v1.2.3_linux_amd64.sha256 \
+  checksums.txt \
   my-tool_v1.2.3_linux_amd64.sig
 ```
 
