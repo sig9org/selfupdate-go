@@ -20,20 +20,27 @@ type Validator interface {
 }
 
 // SHA256Validator verifies an asset using a checksum file from the same
-// GitHub release. The checksum asset must be named exactly asset.Name plus
-// AssetSuffix and contain the SHA-256 digest followed by the exact asset name,
-// for example: "<64 hex characters>  tool_linux_amd64".
+// GitHub release. By default, the release asset named "checksums.txt" is
+// used. It may contain entries for multiple binaries. Set AssetName to use a
+// different fixed filename such as "SHA256SUMS". AssetSuffix is retained for
+// compatibility and uses the old per-binary naming scheme when AssetName is
+// empty. The matching line must contain the SHA-256 digest followed by the
+// exact binary name, for example: "<64 hex characters>  tool_linux_amd64".
 type SHA256Validator struct {
+	AssetName   string
 	AssetSuffix string
 }
 
 // Validate implements Validator.
 func (v SHA256Validator) Validate(ctx context.Context, client *http.Client, asset ReleaseAsset, file io.ReadSeeker, assets []ReleaseAsset) error {
-	suffix := v.AssetSuffix
-	if suffix == "" {
-		suffix = ".sha256"
+	validationAssetName := v.AssetName
+	if validationAssetName == "" && v.AssetSuffix != "" {
+		validationAssetName = asset.Name + v.AssetSuffix
 	}
-	checksumAsset, err := findValidationAsset(asset, suffix, assets)
+	if validationAssetName == "" {
+		validationAssetName = "checksums.txt"
+	}
+	checksumAsset, err := findValidationAssetName(validationAssetName, assets)
 	if err != nil {
 		return err
 	}
@@ -77,7 +84,7 @@ func (v Ed25519Validator) Validate(ctx context.Context, client *http.Client, ass
 	if suffix == "" {
 		suffix = ".sig"
 	}
-	signatureAsset, err := findValidationAsset(asset, suffix, assets)
+	signatureAsset, err := findValidationAssetName(asset.Name+suffix, assets)
 	if err != nil {
 		return err
 	}
@@ -102,8 +109,7 @@ func (v Ed25519Validator) Validate(ctx context.Context, client *http.Client, ass
 	return nil
 }
 
-func findValidationAsset(asset ReleaseAsset, suffix string, assets []ReleaseAsset) (ReleaseAsset, error) {
-	want := asset.Name + suffix
+func findValidationAssetName(want string, assets []ReleaseAsset) (ReleaseAsset, error) {
 	for _, candidate := range assets {
 		if candidate.Name == want && candidate.URL != "" {
 			return candidate, nil
@@ -135,7 +141,7 @@ func downloadValidationAsset(ctx context.Context, client *http.Client, asset Rel
 func parseChecksum(contents []byte, assetName string) (string, error) {
 	for _, line := range strings.Split(string(contents), "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) == 2 && fields[1] == assetName && len(fields[0]) == sha256.Size*2 {
+		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == assetName && len(fields[0]) == sha256.Size*2 {
 			if _, err := hex.DecodeString(fields[0]); err == nil {
 				return strings.ToLower(fields[0]), nil
 			}
